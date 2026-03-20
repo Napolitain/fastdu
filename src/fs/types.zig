@@ -107,5 +107,6 @@ pub const SizeStats = struct {
 
 pub const ScanResult = struct {
     path: []const u8,
+    depth: usize = 0,
     stats: SizeStats,
 };

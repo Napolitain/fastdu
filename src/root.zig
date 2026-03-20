@@ -68,3 +68,56 @@ fn scanOne(path: []const u8, mode: config.FilterMode, threads: usize) !types.Sca
     try std.testing.expectEqual(@as(usize, 1), result.results.len);
     return result.results[0];
 }
+
+test "max depth emits directory aggregates up to requested depth" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.makePath("alpha/deep");
+    try tmp.dir.makePath("beta");
+    try tmp.dir.writeFile(.{ .sub_path = "alpha/a.bin", .data = "aaaaaaaaaaaaaaaa" });
+    try tmp.dir.writeFile(.{ .sub_path = "alpha/deep/b.bin", .data = "bbbbbbbbbbbbbbbb" });
+    try tmp.dir.writeFile(.{ .sub_path = "beta/c.bin", .data = "cccccccccccccccc" });
+
+    const root_path = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer std.testing.allocator.free(root_path);
+    const alpha_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/alpha", .{root_path});
+    defer std.testing.allocator.free(alpha_path);
+    const deep_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/alpha/deep", .{root_path});
+    defer std.testing.allocator.free(deep_path);
+    const beta_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/beta", .{root_path});
+    defer std.testing.allocator.free(beta_path);
+
+    const cfg_depth1 = config.Config{
+        .filter_mode = .no_filters,
+        .threads = 2,
+        .max_depth = 1,
+        .paths = &.{root_path},
+    };
+    var depth1 = try scan(std.testing.allocator, cfg_depth1);
+    defer depth1.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 3), depth1.results.len);
+    try std.testing.expect(findResult(depth1.results, root_path) != null);
+    try std.testing.expect(findResult(depth1.results, alpha_path) != null);
+    try std.testing.expect(findResult(depth1.results, beta_path) != null);
+    try std.testing.expect(findResult(depth1.results, deep_path) == null);
+
+    const cfg_depth2 = config.Config{
+        .filter_mode = .no_filters,
+        .threads = 2,
+        .max_depth = 2,
+        .paths = &.{root_path},
+    };
+    var depth2 = try scan(std.testing.allocator, cfg_depth2);
+    defer depth2.deinit(std.testing.allocator);
+
+    try std.testing.expect(findResult(depth2.results, deep_path) != null);
+}
+
+fn findResult(results: []const types.ScanResult, path: []const u8) ?types.ScanResult {
+    for (results) |result| {
+        if (std.mem.eql(u8, result.path, path)) return result;
+    }
+    return null;
+}

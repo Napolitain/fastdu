@@ -6,11 +6,14 @@ const syscalls = @import("../linux/syscalls.zig");
 const types = @import("types.zig");
 const workqueue = @import("../runtime/workqueue.zig");
 
+const RecursiveScanError = std.mem.Allocator.Error || syscalls.DirIterError || syscalls.StatError || std.posix.OpenError;
+
 pub const RunResult = struct {
     results: []types.ScanResult,
     had_errors: bool,
 
     pub fn deinit(self: *RunResult, allocator: std.mem.Allocator) void {
+        freeResultPaths(allocator, self.results);
         allocator.free(self.results);
         self.* = undefined;
     }
@@ -38,13 +41,13 @@ pub const Scanner = struct {
 
     pub fn scanPaths(self: *Scanner, paths: []const []const u8) !RunResult {
         var results: std.ArrayList(types.ScanResult) = .empty;
-        errdefer results.deinit(self.allocator);
+        errdefer {
+            freeResultPaths(self.allocator, results.items);
+            results.deinit(self.allocator);
+        }
 
         for (paths) |path| {
-            const maybe_result = try self.scanOnePath(path);
-            if (maybe_result) |result| {
-                try results.append(self.allocator, result);
-            }
+            try self.scanOnePath(path, &results);
         }
 
         return .{
@@ -53,40 +56,47 @@ pub const Scanner = struct {
         };
     }
 
-    fn scanOnePath(self: *Scanner, path: []const u8) !?types.ScanResult {
+    fn scanOnePath(self: *Scanner, path: []const u8, results: *std.ArrayList(types.ScanResult)) !void {
         const stat = syscalls.statPath(path) catch |err| {
             return self.handleRootError(path, err);
         };
 
         if (stat.kind() == .directory) {
+            if (self.cfg.max_depth) |max_depth| {
+                if (max_depth > 0) {
+                    const root_fd = syscalls.openDirPath(path) catch |err| {
+                        return self.handleRootError(path, err);
+                    };
+                    defer std.posix.close(root_fd);
+                    _ = try self.scanDirectoryRecursive(path, root_fd, 0, max_depth, results);
+                    return;
+                }
+            }
+
             const root_fd = syscalls.openDirPath(path) catch |err| {
                 return self.handleRootError(path, err);
             };
 
             const stats = try self.scanDirectory(path, root_fd);
-            return .{
-                .path = path,
-                .stats = stats,
-            };
+            try self.appendResult(results, path, 0, stats);
+            return;
         }
 
         var stats: types.SizeStats = .{};
         try self.countLeaf(&stats, stat);
-        return .{
-            .path = path,
-            .stats = stats,
-        };
+        try self.appendResult(results, path, 0, stats);
     }
 
-    fn handleRootError(self: *Scanner, path: []const u8, err: anyerror) !?types.ScanResult {
+    fn handleRootError(self: *Scanner, path: []const u8, err: anyerror) !void {
         if (isRecoverableRootError(err)) {
             self.reportError(path, null, err);
-            return null;
+            return;
         }
         return err;
     }
 
     fn scanDirectory(self: *Scanner, root_path: []const u8, root_fd: std.posix.fd_t) !types.SizeStats {
+        errdefer std.posix.close(root_fd);
         var scheduler = try workqueue.Scheduler.init(self.allocator, self.cfg.threads);
         defer scheduler.deinit();
 
@@ -108,6 +118,46 @@ pub const Scanner = struct {
 
         var total: types.SizeStats = .{};
         for (scheduler.workers) |worker| total.merge(worker.stats);
+        return total;
+    }
+
+    fn scanDirectoryRecursive(
+        self: *Scanner,
+        current_path: []const u8,
+        dir_fd: std.posix.fd_t,
+        depth: usize,
+        max_depth: usize,
+        results: *std.ArrayList(types.ScanResult),
+    ) RecursiveScanError!types.SizeStats {
+        var total: types.SizeStats = .{};
+
+        const dir_stat = syscalls.statFd(dir_fd) catch |err| {
+            if (isRecoverableTraversalError(err)) {
+                self.reportError(current_path, null, err);
+                total.errors += 1;
+                return total;
+            }
+            return err;
+        };
+        total.addStat(dir_stat);
+
+        var reader = syscalls.DirReader.init(dir_fd);
+        while (true) {
+            const maybe_entry = reader.next() catch |err| {
+                if (isRecoverableTraversalError(err)) {
+                    self.reportError(current_path, null, err);
+                    total.errors += 1;
+                    break;
+                }
+                return err;
+            };
+            const entry = maybe_entry orelse break;
+            try self.processRecursiveEntry(current_path, dir_fd, entry, depth, max_depth, results, &total);
+        }
+
+        if (depth <= max_depth) {
+            try self.appendResult(results, current_path, depth, total);
+        }
         return total;
     }
 
@@ -220,6 +270,66 @@ pub const Scanner = struct {
         }
     }
 
+    fn processRecursiveEntry(
+        self: *Scanner,
+        current_path: []const u8,
+        parent_fd: std.posix.fd_t,
+        entry: syscalls.DirEntry,
+        depth: usize,
+        max_depth: usize,
+        results: *std.ArrayList(types.ScanResult),
+        total: *types.SizeStats,
+    ) RecursiveScanError!void {
+        const name_z = syscalls.nameToZ(entry.name);
+
+        switch (entry.kind) {
+            .directory => {
+                if (filters.shouldSkip(entry.name, true, self.cfg.filter_mode)) |reason| {
+                    recordSkip(total, reason);
+                    return;
+                }
+                try self.recurseIntoDirectory(current_path, parent_fd, entry.name, name_z, depth, max_depth, results, total);
+            },
+            .unknown => {
+                const stat = syscalls.statAt(parent_fd, name_z) catch |err| {
+                    if (isRecoverableTraversalError(err)) {
+                        self.reportError(current_path, entry.name, err);
+                        total.errors += 1;
+                        return;
+                    }
+                    return err;
+                };
+
+                if (filters.shouldSkip(entry.name, stat.kind() == .directory, self.cfg.filter_mode)) |reason| {
+                    recordSkip(total, reason);
+                    return;
+                }
+
+                if (stat.kind() == .directory) {
+                    try self.recurseIntoDirectory(current_path, parent_fd, entry.name, name_z, depth, max_depth, results, total);
+                } else {
+                    try self.countLeaf(total, stat);
+                }
+            },
+            else => {
+                if (filters.shouldSkip(entry.name, false, self.cfg.filter_mode)) |reason| {
+                    recordSkip(total, reason);
+                    return;
+                }
+
+                const stat = syscalls.statAt(parent_fd, name_z) catch |err| {
+                    if (isRecoverableTraversalError(err)) {
+                        self.reportError(current_path, entry.name, err);
+                        total.errors += 1;
+                        return;
+                    }
+                    return err;
+                };
+                try self.countLeaf(total, stat);
+            },
+        }
+    }
+
     fn enqueueDirectory(
         self: *Scanner,
         scheduler: *workqueue.Scheduler,
@@ -249,6 +359,48 @@ pub const Scanner = struct {
             if (!first_seen) return;
         }
         worker_stats.addStat(stat);
+    }
+
+    fn recurseIntoDirectory(
+        self: *Scanner,
+        current_path: []const u8,
+        parent_fd: std.posix.fd_t,
+        entry_name: []const u8,
+        entry_name_z: [*:0]const u8,
+        depth: usize,
+        max_depth: usize,
+        results: *std.ArrayList(types.ScanResult),
+        total: *types.SizeStats,
+    ) RecursiveScanError!void {
+        const child_fd = syscalls.openDirAt(parent_fd, entry_name_z) catch |err| {
+            if (isRecoverableTraversalError(err)) {
+                self.reportError(current_path, entry_name, err);
+                total.errors += 1;
+                return;
+            }
+            return err;
+        };
+        defer std.posix.close(child_fd);
+
+        const child_path = try joinPath(self.allocator, current_path, entry_name);
+        defer self.allocator.free(child_path);
+
+        const child_total = try self.scanDirectoryRecursive(child_path, child_fd, depth + 1, max_depth, results);
+        total.merge(child_total);
+    }
+
+    fn appendResult(
+        self: *Scanner,
+        results: *std.ArrayList(types.ScanResult),
+        path: []const u8,
+        depth: usize,
+        stats: types.SizeStats,
+    ) !void {
+        try results.append(self.allocator, .{
+            .path = try self.allocator.dupe(u8, path),
+            .depth = depth,
+            .stats = stats,
+        });
     }
 
     fn reportError(self: *Scanner, root_path: []const u8, entry_name: ?[]const u8, err: anyerror) void {
@@ -312,4 +464,15 @@ fn isRecoverableTraversalError(err: anyerror) bool {
 
 test "invalid directory streams are recoverable during traversal" {
     try std.testing.expect(isRecoverableTraversalError(error.InvalidDirectoryStream));
+}
+
+fn joinPath(allocator: std.mem.Allocator, parent: []const u8, child: []const u8) ![]u8 {
+    if (std.mem.eql(u8, parent, "/")) {
+        return try std.fmt.allocPrint(allocator, "/{s}", .{child});
+    }
+    return try std.fmt.allocPrint(allocator, "{s}/{s}", .{ parent, child });
+}
+
+fn freeResultPaths(allocator: std.mem.Allocator, results: []const types.ScanResult) void {
+    for (results) |result| allocator.free(result.path);
 }

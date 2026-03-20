@@ -4,10 +4,9 @@ const types = @import("fs/types.zig");
 
 pub fn printResults(writer: anytype, cfg: config.Config, results: []const types.ScanResult) !void {
     for (results) |result| {
-        const value = switch (cfg.output_units) {
-            .kibibytes => result.stats.kibibytes(),
-            .bytes => result.stats.bytes_allocated,
-        };
-        try writer.print("{d}\t{s}\n", .{ value, result.path });
+        switch (cfg.output_units) {
+            .human => try writer.print("{Bi:.1}\t{s}\n", .{ result.stats.bytes_allocated, result.path }),
+            .bytes => try writer.print("{d}\t{s}\n", .{ result.stats.bytes_allocated, result.path }),
+        }
     }
 }

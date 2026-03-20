@@ -15,9 +15,9 @@ The current implementation focuses on the architecture needed for iterative perf
 ## Current v1 semantics
 
 - Linux only.
-- Summary output only: one line per input path.
+- Summary output by default, with directory reporting available through `--max-depth`.
 - Default size metric is allocated disk usage based on `st_blocks`/`statx.blocks`.
-- Default output unit is KiB, matching `du -sk` style comparisons.
+- Default output unit is human-readable IEC sizes.
 - `--bytes` prints allocated bytes instead.
 - Symlinks are never followed.
 - Hardlinked files are counted once per invocation.
@@ -40,6 +40,7 @@ In v1 there is no `.gitignore` parsing yet, so `-uu` and `-uuu` currently behave
 zig build run -- .
 zig build run -- -u .
 zig build run -- -uuu --threads 1 .
+zig build run -- --max-depth 1 .
 zig build run -- --bytes /var/log
 ```
 

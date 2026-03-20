@@ -1,7 +1,7 @@
 const std = @import("std");
 
 pub const OutputUnits = enum {
-    kibibytes,
+    human,
     bytes,
 };
 
@@ -24,8 +24,8 @@ pub const FilterMode = enum(u8) {
 pub const Config = struct {
     filter_mode: FilterMode = .default_filters,
     threads: usize = 1,
-    output_units: OutputUnits = .kibibytes,
-    summary_only: bool = true,
+    output_units: OutputUnits = .human,
+    max_depth: ?usize = null,
     paths: []const []const u8 = &.{},
 
     pub fn deinit(self: *Config, allocator: std.mem.Allocator) void {

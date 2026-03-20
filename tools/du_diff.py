@@ -23,52 +23,52 @@ def parse_first_column(output: str) -> int:
 
 
 def check_case(binary: str, case_path: Path, threads: int) -> dict[str, object]:
-    du_run = run(["du", "-sk", str(case_path)])
+    du_run = run(["du", "-s", "-B1", str(case_path)])
     if du_run.returncode != 0:
         raise RuntimeError(f"du failed for {case_path}: {du_run.stderr.strip()}")
 
-    fast_single = run([binary, "-uuu", "--threads", "1", str(case_path)])
-    fast_parallel = run([binary, "-uuu", "--threads", str(threads), str(case_path)])
+    fast_single = run([binary, "--bytes", "-uuu", "--threads", "1", str(case_path)])
+    fast_parallel = run([binary, "--bytes", "-uuu", "--threads", str(threads), str(case_path)])
     if fast_single.returncode != 0 or fast_parallel.returncode != 0:
         raise RuntimeError(
             f"fastdu failed for {case_path}: "
             f"{fast_single.stderr.strip() or fast_parallel.stderr.strip()}"
         )
 
-    du_kib = parse_first_column(du_run.stdout)
-    fast_single_kib = parse_first_column(fast_single.stdout)
-    fast_parallel_kib = parse_first_column(fast_parallel.stdout)
-    if du_kib != fast_single_kib or du_kib != fast_parallel_kib:
+    du_bytes = parse_first_column(du_run.stdout)
+    fast_single_bytes = parse_first_column(fast_single.stdout)
+    fast_parallel_bytes = parse_first_column(fast_parallel.stdout)
+    if du_bytes != fast_single_bytes or du_bytes != fast_parallel_bytes:
         raise AssertionError(
-            f"du mismatch for {case_path}: du={du_kib} fastdu1={fast_single_kib} fastduN={fast_parallel_kib}"
+            f"du mismatch for {case_path}: du={du_bytes} fastdu1={fast_single_bytes} fastduN={fast_parallel_bytes}"
         )
 
-    default_run = run([binary, str(case_path)])
-    include_vcs_run = run([binary, "-u", str(case_path)])
-    include_hidden_run = run([binary, "-uu", str(case_path)])
+    default_run = run([binary, "--bytes", str(case_path)])
+    include_vcs_run = run([binary, "--bytes", "-u", str(case_path)])
+    include_hidden_run = run([binary, "--bytes", "-uu", str(case_path)])
     if default_run.returncode or include_vcs_run.returncode or include_hidden_run.returncode:
         raise RuntimeError(f"filtered mode failed for {case_path}")
 
-    default_kib = parse_first_column(default_run.stdout)
-    include_vcs_kib = parse_first_column(include_vcs_run.stdout)
-    include_hidden_kib = parse_first_column(include_hidden_run.stdout)
+    default_bytes = parse_first_column(default_run.stdout)
+    include_vcs_bytes = parse_first_column(include_vcs_run.stdout)
+    include_hidden_bytes = parse_first_column(include_hidden_run.stdout)
 
-    if not (default_kib <= include_vcs_kib <= include_hidden_kib <= fast_single_kib):
+    if not (default_bytes <= include_vcs_bytes <= include_hidden_bytes <= fast_single_bytes):
         raise AssertionError(
             f"filter monotonicity failed for {case_path}: "
-            f"default={default_kib} u={include_vcs_kib} uu={include_hidden_kib} uuu={fast_single_kib}"
+            f"default={default_bytes} u={include_vcs_bytes} uu={include_hidden_bytes} uuu={fast_single_bytes}"
         )
-    if include_hidden_kib != fast_single_kib:
+    if include_hidden_bytes != fast_single_bytes:
         raise AssertionError(f"-uu and -uuu should match in v1 for {case_path}")
 
     return {
         "case": case_path.name,
-        "du_kib": du_kib,
-        "fastdu_single_kib": fast_single_kib,
-        "fastdu_parallel_kib": fast_parallel_kib,
-        "default_kib": default_kib,
-        "u_kib": include_vcs_kib,
-        "uu_kib": include_hidden_kib,
+        "du_bytes": du_bytes,
+        "fastdu_single_bytes": fast_single_bytes,
+        "fastdu_parallel_bytes": fast_parallel_bytes,
+        "default_bytes": default_bytes,
+        "u_bytes": include_vcs_bytes,
+        "uu_bytes": include_hidden_bytes,
     }
 
 
