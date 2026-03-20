@@ -115,6 +115,48 @@ test "max depth emits directory aggregates up to requested depth" {
     try std.testing.expect(findResult(depth2.results, deep_path) != null);
 }
 
+test "max depth includes inaccessible directories and matches summary totals" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.makePath("visible");
+    try tmp.dir.makePath("locked");
+    try tmp.dir.writeFile(.{ .sub_path = "visible/file.txt", .data = "visible-visible-visible" });
+
+    defer std.posix.fchmodat(tmp.dir.fd, "locked", 0o755, 0) catch {};
+    try std.posix.fchmodat(tmp.dir.fd, "locked", 0, 0);
+
+    const root_path = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer std.testing.allocator.free(root_path);
+    const locked_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/locked", .{root_path});
+    defer std.testing.allocator.free(locked_path);
+
+    const summary_cfg = config.Config{
+        .filter_mode = .no_filters,
+        .threads = 2,
+        .paths = &.{root_path},
+    };
+    var summary = try scan(std.testing.allocator, summary_cfg);
+    defer summary.deinit(std.testing.allocator);
+
+    const depth_cfg = config.Config{
+        .filter_mode = .no_filters,
+        .threads = 2,
+        .max_depth = 1,
+        .paths = &.{root_path},
+    };
+    var depth = try scan(std.testing.allocator, depth_cfg);
+    defer depth.deinit(std.testing.allocator);
+
+    try std.testing.expect(summary.had_errors);
+    try std.testing.expect(depth.had_errors);
+
+    const summary_root = findResult(summary.results, root_path).?;
+    const depth_root = findResult(depth.results, root_path).?;
+    try std.testing.expectEqual(summary_root.stats.bytes_allocated, depth_root.stats.bytes_allocated);
+    try std.testing.expect(findResult(depth.results, locked_path) != null);
+}
+
 fn findResult(results: []const types.ScanResult, path: []const u8) ?types.ScanResult {
     for (results) |result| {
         if (std.mem.eql(u8, result.path, path)) return result;

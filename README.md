@@ -44,6 +44,8 @@ zig build run -- --max-depth 1 .
 zig build run -- --bytes /var/log
 ```
 
+Build steps default to `ReleaseFast`. Use `-Doptimize=Debug` only when you explicitly want a slower debug build for investigation.
+
 ## Validation
 
 ```bash
@@ -51,6 +53,8 @@ zig build test
 zig build du-diff
 zig build check
 ```
+
+The differential suite now checks both summary totals and sorted `--max-depth 1` output against `du` in `-uuu` mode.
 
 ## Benchmarking
 

@@ -4,6 +4,7 @@ const types = @import("../fs/types.zig");
 
 pub const Task = struct {
     fd: posix.fd_t,
+    data: usize = 0,
 };
 
 pub const WorkerQueue = struct {

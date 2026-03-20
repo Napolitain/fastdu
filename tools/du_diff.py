@@ -22,6 +22,10 @@ def parse_first_column(output: str) -> int:
     raise ValueError("no output to parse")
 
 
+def sorted_nonempty_lines(output: str) -> list[str]:
+    return sorted(line.strip() for line in output.splitlines() if line.strip())
+
+
 def check_case(binary: str, case_path: Path, threads: int) -> dict[str, object]:
     du_run = run(["du", "-s", "-B1", str(case_path)])
     if du_run.returncode != 0:
@@ -61,6 +65,20 @@ def check_case(binary: str, case_path: Path, threads: int) -> dict[str, object]:
     if include_hidden_bytes != fast_single_bytes:
         raise AssertionError(f"-uu and -uuu should match in v1 for {case_path}")
 
+    depth_du = run(["du", "-d", "1", "-B1", str(case_path)])
+    depth_fast = run([binary, "--bytes", "-uuu", "--threads", str(threads), "--max-depth", "1", str(case_path)])
+    if depth_du.returncode != 0 or depth_fast.returncode != 0:
+        raise RuntimeError(f"max-depth check failed for {case_path}")
+
+    du_depth_lines = sorted_nonempty_lines(depth_du.stdout)
+    fast_depth_lines = sorted_nonempty_lines(depth_fast.stdout)
+    if du_depth_lines != fast_depth_lines:
+        raise AssertionError(
+            f"max-depth mismatch for {case_path}:\n"
+            f"du={du_depth_lines}\n"
+            f"fastdu={fast_depth_lines}"
+        )
+
     return {
         "case": case_path.name,
         "du_bytes": du_bytes,
@@ -69,6 +87,7 @@ def check_case(binary: str, case_path: Path, threads: int) -> dict[str, object]:
         "default_bytes": default_bytes,
         "u_bytes": include_vcs_bytes,
         "uu_bytes": include_hidden_bytes,
+        "max_depth_1_entries": len(du_depth_lines),
     }
 
 
