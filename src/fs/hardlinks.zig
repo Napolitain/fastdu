@@ -1,22 +1,21 @@
 const std = @import("std");
 const types = @import("types.zig");
 
-pub const Table = struct {
+const SHARD_COUNT = 16;
+
+const Shard = struct {
     mutex: std.Thread.Mutex = .{},
     map: std.AutoHashMap(types.FileIdentity, void),
 
-    pub fn init(allocator: std.mem.Allocator) Table {
-        return .{
-            .map = std.AutoHashMap(types.FileIdentity, void).init(allocator),
-        };
+    fn init(allocator: std.mem.Allocator) Shard {
+        return .{ .map = std.AutoHashMap(types.FileIdentity, void).init(allocator) };
     }
 
-    pub fn deinit(self: *Table) void {
+    fn deinit(self: *Shard) void {
         self.map.deinit();
-        self.* = undefined;
     }
 
-    pub fn markSeen(self: *Table, identity: types.FileIdentity) !bool {
+    fn markSeen(self: *Shard, identity: types.FileIdentity) !bool {
         self.mutex.lock();
         defer self.mutex.unlock();
 
@@ -24,5 +23,33 @@ pub const Table = struct {
         if (gop.found_existing) return false;
         gop.value_ptr.* = {};
         return true;
+    }
+};
+
+pub const Table = struct {
+    shards: [SHARD_COUNT]Shard,
+
+    pub fn init(allocator: std.mem.Allocator) Table {
+        var shards: [SHARD_COUNT]Shard = undefined;
+        for (&shards) |*shard| {
+            shard.* = Shard.init(allocator);
+        }
+        return .{ .shards = shards };
+    }
+
+    pub fn deinit(self: *Table) void {
+        for (&self.shards) |*shard| {
+            shard.deinit();
+        }
+        self.* = undefined;
+    }
+
+    pub fn markSeen(self: *Table, identity: types.FileIdentity) !bool {
+        const shard_index = shardFor(identity);
+        return self.shards[shard_index].markSeen(identity);
+    }
+
+    fn shardFor(identity: types.FileIdentity) usize {
+        return std.hash.Wyhash.hash(0, std.mem.asBytes(&identity)) % SHARD_COUNT;
     }
 };

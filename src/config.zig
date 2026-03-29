@@ -24,6 +24,7 @@ pub const FilterMode = enum(u8) {
 pub const Config = struct {
     filter_mode: FilterMode = .default_filters,
     threads: usize = 1,
+    auto_threads: bool = true,
     output_units: OutputUnits = .human,
     max_depth: ?usize = null,
     paths: []const []const u8 = &.{},

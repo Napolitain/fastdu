@@ -1,10 +1,19 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const fastdu = @import("fastdu");
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    // GPA is useful for debugging but adds overhead.
+    // In optimized builds, use the faster smp_allocator.
+    var gpa_instance: std.heap.GeneralPurposeAllocator(.{}) = .{};
+    const allocator = if (builtin.mode == .Debug) blk: {
+        break :blk gpa_instance.allocator();
+    } else blk: {
+        break :blk std.heap.smp_allocator;
+    };
+    defer if (builtin.mode == .Debug) {
+        _ = gpa_instance.deinit();
+    };
     var exit_code: u8 = 0;
     defer if (exit_code != 0) std.process.exit(exit_code);
 

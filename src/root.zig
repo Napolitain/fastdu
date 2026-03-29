@@ -10,15 +10,30 @@ pub const types = @import("fs/types.zig");
 pub const walker = @import("fs/walker.zig");
 pub const syscalls = @import("linux/syscalls.zig");
 pub const workqueue = @import("runtime/workqueue.zig");
+pub const detect = @import("platform/detect.zig");
+pub const uring = @import("platform/uring.zig");
 
 pub const RunResult = walker.RunResult;
 
 pub fn scan(allocator: std.mem.Allocator, cfg: config.Config) !RunResult {
     if (builtin.os.tag != .linux) return error.UnsupportedPlatform;
 
-    var scanner = walker.Scanner.init(allocator, cfg);
+    var effective_cfg = cfg;
+    if (effective_cfg.auto_threads) {
+        effective_cfg.threads = chooseAdaptiveThreadCount(effective_cfg.paths);
+    }
+
+    var scanner = walker.Scanner.init(allocator, effective_cfg);
     defer scanner.deinit();
     return scanner.scanPaths(cfg.paths);
+}
+
+fn chooseAdaptiveThreadCount(paths: []const []const u8) usize {
+    const default_threads = config.defaultThreadCount();
+    for (paths) |path| {
+        if (detect.isRotational(path)) return 1;
+    }
+    return default_threads;
 }
 
 test "filter progression is monotonic" {
