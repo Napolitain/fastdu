@@ -4,9 +4,27 @@ const linux = std.os.linux;
 const posix = std.posix;
 const types = @import("../fs/types.zig");
 
+/// Minimal statx mask: only fields fastdu actually uses.
+/// Skips uid, gid, atime, mtime, ctime compared to STATX_BASIC_STATS.
+const FASTDU_STATX_MASK = linux.STATX_TYPE | linux.STATX_MODE | linux.STATX_NLINK |
+    linux.STATX_INO | linux.STATX_SIZE | linux.STATX_BLOCKS;
+
+fn statxPathFlags() u32 {
+    var flags: u32 = linux.AT.NO_AUTOMOUNT | linux.AT.SYMLINK_NOFOLLOW;
+    if (@hasDecl(linux.AT, "STATX_DONT_SYNC")) flags |= linux.AT.STATX_DONT_SYNC;
+    return flags;
+}
+
+fn statxFdFlags() u32 {
+    var flags: u32 = linux.AT.EMPTY_PATH | linux.AT.NO_AUTOMOUNT;
+    if (@hasDecl(linux.AT, "STATX_DONT_SYNC")) flags |= linux.AT.STATX_DONT_SYNC;
+    return flags;
+}
+
 pub const DirEntry = struct {
     name: []const u8,
     kind: types.EntryKind,
+    ino: u64,
 };
 
 pub const DirIterError = error{
@@ -18,7 +36,7 @@ pub const DirIterError = error{
 
 pub const DirReader = struct {
     fd: posix.fd_t,
-    buffer: [32 * 1024]u8 align(@alignOf(linux.dirent64)) = undefined,
+    buffer: [64 * 1024]u8 align(@alignOf(linux.dirent64)) = undefined,
     index: usize = 0,
     end: usize = 0,
     first_iter: bool = true,
@@ -27,32 +45,41 @@ pub const DirReader = struct {
         return .{ .fd = fd };
     }
 
-    pub fn next(self: *DirReader) DirIterError!?DirEntry {
-        start_over: while (true) {
-            if (self.index >= self.end) {
-                if (self.first_iter) {
-                    posix.lseek_SET(self.fd, 0) catch unreachable;
-                    self.first_iter = false;
-                }
+    /// Fill the buffer with the next batch of directory entries.
+    /// Returns false when the directory is exhausted.
+    pub fn refill(self: *DirReader) DirIterError!bool {
+        if (self.first_iter) {
+            posix.lseek_SET(self.fd, 0) catch unreachable;
+            self.first_iter = false;
+        }
 
-                const rc = linux.getdents64(self.fd, &self.buffer, self.buffer.len);
-                switch (linux.E.init(rc)) {
-                    .SUCCESS => {},
-                    .BADF => unreachable,
-                    .FAULT => unreachable,
-                    .NOTDIR => unreachable,
-                    .NOENT => return error.DirNotFound,
-                    // procfs and similar pseudo-filesystems may reject getdents64 with EINVAL.
-                    .INVAL => return error.InvalidDirectoryStream,
-                    .ACCES => return error.AccessDenied,
-                    else => |err| return posix.unexpectedErrno(err),
-                }
+        const rc = linux.getdents64(self.fd, &self.buffer, self.buffer.len);
+        switch (linux.E.init(rc)) {
+            .SUCCESS => {},
+            .BADF => unreachable,
+            .FAULT => unreachable,
+            .NOTDIR => unreachable,
+            .NOENT => return error.DirNotFound,
+            .INVAL => return error.InvalidDirectoryStream,
+            .ACCES => return error.AccessDenied,
+            else => |err| return posix.unexpectedErrno(err),
+        }
 
-                if (rc == 0) return null;
-                self.index = 0;
-                self.end = rc;
-            }
+        if (rc == 0) {
+            self.index = 0;
+            self.end = 0;
+            return false;
+        }
 
+        self.index = 0;
+        self.end = rc;
+        return true;
+    }
+
+    /// Return the next entry from the current buffer without refilling.
+    /// Names point into the buffer and are valid until the next refill().
+    pub fn nextInBuffer(self: *DirReader) ?DirEntry {
+        start_over: while (self.index < self.end) {
             const entry = @as(*align(1) linux.dirent64, @ptrCast(&self.buffer[self.index]));
             self.index += entry.reclen;
             const name = mem.sliceTo(@as([*:0]u8, @ptrCast(&entry.name)), 0);
@@ -64,7 +91,17 @@ pub const DirReader = struct {
             return .{
                 .name = name,
                 .kind = kindFromDirentType(entry.type),
+                .ino = entry.ino,
             };
+        }
+        return null;
+    }
+
+    /// Combined refill + nextInBuffer for simple iteration.
+    pub fn next(self: *DirReader) DirIterError!?DirEntry {
+        while (true) {
+            if (self.nextInBuffer()) |entry| return entry;
+            if (!try self.refill()) return null;
         }
     }
 };
@@ -102,8 +139,8 @@ pub fn statAt(dir_fd: posix.fd_t, path: [*:0]const u8) StatError!types.EntryStat
     const rc = linux.statx(
         dir_fd,
         path,
-        linux.AT.NO_AUTOMOUNT | linux.AT.SYMLINK_NOFOLLOW,
-        linux.STATX_BASIC_STATS,
+        statxPathFlags(),
+        FASTDU_STATX_MASK,
         &stx,
     );
 
@@ -126,8 +163,8 @@ pub fn statFd(fd: posix.fd_t) StatError!types.EntryStat {
     const rc = linux.statx(
         fd,
         "",
-        linux.AT.EMPTY_PATH | linux.AT.NO_AUTOMOUNT,
-        linux.STATX_BASIC_STATS,
+        statxFdFlags(),
+        FASTDU_STATX_MASK,
         &stx,
     );
 

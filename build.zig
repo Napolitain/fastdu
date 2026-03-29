@@ -25,6 +25,17 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+
+    // Enable LTO for cross-module inlining of hot paths on Linux (requires LLD).
+    if (target.result.os.tag == .linux) {
+        exe.want_lto = true;
+    }
+
+    // Strip debug symbols in release builds.
+    if (optimize != .Debug) {
+        exe.root_module.strip = true;
+    }
+
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);

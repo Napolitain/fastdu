@@ -52,8 +52,10 @@ pub fn parse(allocator: std.mem.Allocator, args: []const [:0]u8) (ParseError || 
             index += 1;
             if (index >= args.len) return error.MissingThreadCount;
             cfg.threads = parseThreadCount(args[index]) catch return error.InvalidThreadCount;
+            cfg.auto_threads = false;
         } else if (std.mem.startsWith(u8, arg, "--threads=")) {
             cfg.threads = parseThreadCount(arg["--threads=".len..]) catch return error.InvalidThreadCount;
+            cfg.auto_threads = false;
         } else if (arg.len > 0 and arg[0] == '-') {
             return error.InvalidFlag;
         } else {
